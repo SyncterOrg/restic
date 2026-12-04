@@ -432,8 +432,12 @@ func NewSharedLock(ctx context.Context, repo *Repository, retrySleep time.Durati
 }
 
 // RepositoryLockRetry is how long LockRepository waits for a conflicting
-// lock to be released before giving up.
-const RepositoryLockRetry = time.Second
+// lock to be released before giving up. It must outlast a short operation on
+// a slow remote (taking and releasing a lock alone is ~5 s on OneDrive): with
+// 1 s, a clean-up started while the settings screen was still listing keys
+// failed with "repository is already locked" by the app itself. A variable
+// so tests can shorten it.
+var RepositoryLockRetry = 30 * time.Second
 
 // LockRepository takes the lock the restic CLI takes for the same kind of
 // operation: exclusive for operations that delete data (prune, forget, key

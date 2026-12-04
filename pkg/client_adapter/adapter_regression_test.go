@@ -262,11 +262,13 @@ func TestNilProgressCounterDoesNotPanic(t *testing.T) {
 	}
 }
 
-// Prune/forget take an exclusive lock and must fail fast while a backup
+// Prune/forget take an exclusive lock and must fail while a backup
 // (non-exclusive lock) is running, instead of deleting packs underneath it.
 func TestLockRepositoryExclusiveConflictsWithShared(t *testing.T) {
 	ctx := context.Background()
 	repo := newLocalTestRepo(t, "pw")
+	defer func(wait time.Duration) { RepositoryLockRetry = wait }(RepositoryLockRetry)
+	RepositoryLockRetry = 0 // fail at once instead of waiting for the release
 
 	unlockShared, _, err := LockRepository(ctx, repo, false)
 	if err != nil {
