@@ -456,6 +456,10 @@ func IsAlreadyLocked(err error) bool {
 	return repository.IsAlreadyLocked(err)
 }
 
+// ErrPackMetadata is a pack-level check error; Orphaned marks a pack no index
+// references (left by an interrupted backup), which prune removes.
+type ErrPackMetadata = repository.ErrPackMetadata
+
 type PruneOptions = repository.PruneOptions
 type PrunePlan = repository.PrunePlan
 type FindBlobSet = restic.FindBlobSet
