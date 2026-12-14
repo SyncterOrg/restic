@@ -837,6 +837,29 @@ type SnapshotOptions struct {
 	ProgramVersion string
 	// SkipIfUnchanged omits the snapshot creation if it is identical to the parent snapshot.
 	SkipIfUnchanged bool
+	// Stop, once done, stops the backup gracefully: no new files are read,
+	// the blobs already being saved are written and the index is saved, so a
+	// later backup reuses everything uploaded so far. Snapshot then returns
+	// an error wrapping context.Cause(Stop) and creates no snapshot.
+	// Cancelling ctx instead aborts at once and keeps only what restic's
+	// periodic index saves recorded.
+	Stop context.Context
+}
+
+// finishingUploader runs blob saves under the uploader's context instead of
+// the archiver's, so a graceful stop lets saves already started complete.
+type finishingUploader struct {
+	inner restic.BlobSaverAsync
+	ctx   context.Context
+	wg    sync.WaitGroup
+}
+
+func (u *finishingUploader) SaveBlobAsync(_ context.Context, tpe restic.BlobType, buf []byte, id restic.ID, storeDuplicate bool, cb func(newID restic.ID, known bool, sizeInRepo int, err error)) {
+	u.wg.Add(1)
+	u.inner.SaveBlobAsync(u.ctx, tpe, buf, id, storeDuplicate, func(newID restic.ID, known bool, sizeInRepo int, err error) {
+		defer u.wg.Done()
+		cb(newID, known, sizeInRepo, err)
+	})
 }
 
 // loadParentTree loads a tree referenced by snapshot id. If id is null, nil is returned.
@@ -896,13 +919,25 @@ func (arch *Archiver) Snapshot(ctx context.Context, targets []string, opts Snaps
 	}
 
 	var rootTreeID restic.ID
+	stopped := false
 
 	err = arch.Repo.WithBlobUploader(ctx, func(ctx context.Context, uploader restic.BlobSaverWithAsync) error {
-		wg, wgCtx := errgroup.WithContext(ctx)
+		workCtx := ctx
+		var saver restic.BlobSaverAsync = uploader
+		var finishing *finishingUploader
+		if opts.Stop != nil {
+			var cancelWork context.CancelFunc
+			workCtx, cancelWork = context.WithCancel(ctx)
+			defer cancelWork()
+			defer context.AfterFunc(opts.Stop, cancelWork)()
+			finishing = &finishingUploader{inner: uploader, ctx: ctx}
+			saver = finishing
+		}
+		wg, wgCtx := errgroup.WithContext(workCtx)
 		start := time.Now()
 
 		wg.Go(func() error {
-			arch.runWorkers(wgCtx, wg, uploader)
+			arch.runWorkers(wgCtx, wg, saver)
 
 			debug.Log("starting snapshot")
 			fn, nodeCount, err := arch.saveTree(wgCtx, "/", atree, arch.loadParentTree(wgCtx, opts.ParentSnapshot), func(_ *data.Node, is ItemStats) {
@@ -933,6 +968,15 @@ func (arch *Archiver) Snapshot(ctx context.Context, targets []string, opts Snaps
 		err = wg.Wait()
 		debug.Log("err is %v", err)
 
+		if err != nil && finishing != nil && opts.Stop.Err() != nil && ctx.Err() == nil {
+			// Graceful stop: the workers have exited, so no new saves start.
+			// Wait for those in flight; returning nil makes WithBlobUploader
+			// write their packs and save the index.
+			debug.Log("stopped: %v", err)
+			finishing.wg.Wait()
+			stopped = true
+			return nil
+		}
 		if err != nil {
 			debug.Log("error while saving tree: %v", err)
 			return err
@@ -941,6 +985,9 @@ func (arch *Archiver) Snapshot(ctx context.Context, targets []string, opts Snaps
 	})
 	if err != nil {
 		return nil, restic.ID{}, nil, err
+	}
+	if stopped {
+		return nil, restic.ID{}, nil, fmt.Errorf("backup stopped: %w", context.Cause(opts.Stop))
 	}
 
 	if opts.ParentSnapshot != nil && opts.SkipIfUnchanged {
