@@ -474,6 +474,12 @@ func SetHostname(hostname func() (string, error)) {
 	repository.Hostname = hostname
 }
 
+// IsInvalidLock reports that LockRepository failed because of a damaged lock
+// file. Only RemoveAllRepositoryLocks gets rid of it.
+func IsInvalidLock(err error) bool {
+	return stderrors.Is(err, restic.ErrInvalidData)
+}
+
 func IsAlreadyLocked(err error) bool {
 	return repository.IsAlreadyLocked(err)
 }
@@ -523,8 +529,17 @@ func IsNoKeyFound(err error) bool {
 	return stderrors.Is(err, repository.ErrNoKeyFound)
 }
 
+// ErrNoRepository reports that a location holds no repository.
+var ErrNoRepository = global.ErrNoRepository
+
 func IsNoRepository(err error) bool {
-	return stderrors.Is(err, global.ErrNoRepository)
+	return stderrors.Is(err, ErrNoRepository)
+}
+
+// LoadConfig reads the config file of an opened repository from its storage
+// again; repo.Config() returns what was read when it was opened.
+func LoadConfig(ctx context.Context, repo *Repository) (restic.Config, error) {
+	return restic.LoadConfig(ctx, repo)
 }
 
 func IsCanceled(err error) bool {

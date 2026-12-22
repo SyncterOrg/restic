@@ -201,6 +201,10 @@ func (l *lockHandle) checkForOtherLocks(ctx context.Context) error {
 		if _, ok := err.(*alreadyLockedError); ok {
 			return err
 		}
+		// A lock file that is still damaged after one wait stays damaged.
+		if i > 0 && errors.Is(err, restic.ErrInvalidData) {
+			break
+		}
 	}
 	if errors.Is(err, restic.ErrInvalidData) {
 		return &invalidLockError{err}

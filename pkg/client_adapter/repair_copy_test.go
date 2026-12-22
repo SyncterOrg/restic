@@ -13,6 +13,7 @@ import (
 	"github.com/restic/restic/internal/backend"
 	"github.com/restic/restic/internal/backend/local"
 	"github.com/restic/restic/internal/data"
+	"github.com/restic/restic/internal/repository"
 	"github.com/restic/restic/internal/restic"
 )
 
@@ -249,4 +250,25 @@ func TestCopyIndex(t *testing.T) {
 	if !has(first) || !has(edited) {
 		t.Error("a copied snapshot is not found")
 	}
+}
+
+func TestDamagedLockFile(t *testing.T) {
+	repository.TestSetLockTimeout(t, 20*time.Millisecond)
+	ctx := context.Background()
+	repo, _, dir := newFailingRepo(t)
+	name := filepath.Join(dir, "locks", restic.Hash([]byte("whole")).String())
+	if err := os.WriteFile(name, []byte("half"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LockRepository(ctx, repo, false); !IsInvalidLock(err) {
+		t.Fatalf("error = %v, want a damaged lock file", err)
+	}
+	if _, err := RemoveAllRepositoryLocks(ctx, repo); err != nil {
+		t.Fatal(err)
+	}
+	unlock, _, err := LockRepository(ctx, repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock()
 }
