@@ -386,3 +386,66 @@ func TestRemoveAllLocks(t *testing.T) {
 		"number of locks removed does not match: expected %d, got %d",
 		3, processed)
 }
+
+func TestRemoveAllLocksStopsWhenCancelled(t *testing.T) {
+	repo := TestRepository(t)
+
+	id, err := createFakeLock(repo, time.Now().Add(-time.Minute), os.Getpid())
+	rtest.OK(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	processed, err := RemoveAllLocks(ctx, repo)
+	if err == nil {
+		t.Fatal("RemoveAllLocks with a cancelled context returned no error")
+	}
+	if processed != 0 {
+		t.Fatalf("removed %d locks with a cancelled context, want 0", processed)
+	}
+	rtest.Assert(t, lockExists(repo, t, id) == true,
+		"lock was removed even though the context was cancelled")
+}
+
+type cancelAfterRemoveBackend struct {
+	backend.Backend
+	cancel context.CancelFunc
+	once   sync.Once
+}
+
+func (be *cancelAfterRemoveBackend) Remove(ctx context.Context, h backend.Handle) error {
+	err := be.Backend.Remove(ctx, h)
+	if err == nil {
+		be.once.Do(be.cancel)
+	}
+	return err
+}
+
+func TestRemoveAllLocksStopsBetweenRemovals(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	repo, _ := openLockTestRepo(t, func(r backend.Backend) (backend.Backend, error) {
+		return &cancelAfterRemoveBackend{Backend: r, cancel: cancel}, nil
+	})
+
+	id1, err := createFakeLock(repo, time.Now().Add(-time.Hour), os.Getpid())
+	rtest.OK(t, err)
+	id2, err := createFakeLock(repo, time.Now().Add(-time.Minute), os.Getpid())
+	rtest.OK(t, err)
+
+	processed, err := RemoveAllLocks(ctx, repo)
+	if err == nil {
+		t.Fatal("RemoveAllLocks cancelled between removals returned no error")
+	}
+	if processed != 1 {
+		t.Fatalf("removed %d locks before stopping, want 1", processed)
+	}
+	remaining := 0
+	for _, id := range []restic.ID{id1, id2} {
+		if lockExists(repo, t, id) {
+			remaining++
+		}
+	}
+	if remaining != 1 {
+		t.Fatalf("locks remaining after cancel = %d, want 1", remaining)
+	}
+}

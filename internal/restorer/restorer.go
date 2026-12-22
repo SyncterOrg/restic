@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -45,6 +46,14 @@ type Options struct {
 	Overwrite       OverwriteBehavior
 	Delete          bool
 	OwnershipByName bool
+
+	// Planned, if set, receives every file this restore is about to write,
+	// before the first one is touched. An error aborts the restore.
+	Planned func(locations []string) error
+	// Resumed, if set, reports files that an interrupted run of the same
+	// restore had planned. What is on disk is its own partial copy, so the
+	// overwrite policy does not apply and the file is completed.
+	Resumed func(location string) bool
 }
 
 type OverwriteBehavior int
@@ -456,6 +465,11 @@ func (res *Restorer) RestoreTo(ctx context.Context, dst string) (uint64, error) 
 	}
 
 	if !res.opts.DryRun {
+		if res.opts.Planned != nil {
+			if err := res.opts.Planned(slices.Collect(maps.Keys(res.fileList))); err != nil {
+				return 0, err
+			}
+		}
 		err = filerestorer.restoreFiles(ctx)
 		if err != nil {
 			return 0, err
@@ -586,10 +600,14 @@ func (res *Restorer) hasRestoredFile(location string) (metadataOnly bool, ok boo
 }
 
 func (res *Restorer) withOverwriteCheck(ctx context.Context, node *data.Node, target, location string, isHardlink bool, buf []byte, cb func(updateMetadataOnly bool, matches *fileState) error) ([]byte, error) {
-	overwrite, err := shouldOverwrite(res.opts.Overwrite, node, target)
-	if err != nil {
-		return buf, err
-	} else if !overwrite {
+	overwrite := res.opts.Resumed != nil && res.opts.Resumed(location)
+	if !overwrite {
+		var err error
+		if overwrite, err = shouldOverwrite(res.opts.Overwrite, node, target); err != nil {
+			return buf, err
+		}
+	}
+	if !overwrite {
 		size := node.Size
 		if isHardlink {
 			size = 0

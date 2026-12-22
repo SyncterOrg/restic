@@ -831,6 +831,9 @@ type SnapshotOptions struct {
 	Tags           data.TagList
 	Hostname       string
 	Excludes       []string
+	// ExcludesFunc, when set, computes the excludes description after the
+	// walk, so lazily discovered ignore files are included in the snapshot.
+	ExcludesFunc   func() []string
 	BackupStart    time.Time
 	Time           time.Time
 	ParentSnapshot *data.Snapshot
@@ -992,7 +995,8 @@ func (arch *Archiver) Snapshot(ctx context.Context, targets []string, opts Snaps
 
 	if opts.ParentSnapshot != nil && opts.SkipIfUnchanged {
 		ps := opts.ParentSnapshot
-		if ps.Tree != nil && rootTreeID.Equal(*ps.Tree) {
+		if ps.Tree != nil && (rootTreeID.Equal(*ps.Tree) ||
+			arch.sameTargetsIgnoringAncestorMetadata(ctx, rootTreeID, *ps.Tree, cleanTargets)) {
 			arch.summary.BackupEnd = time.Now()
 			return nil, restic.ID{}, arch.summary, nil
 		}
@@ -1004,7 +1008,11 @@ func (arch *Archiver) Snapshot(ctx context.Context, targets []string, opts Snaps
 	}
 
 	sn.ProgramVersion = opts.ProgramVersion
-	sn.Excludes = opts.Excludes
+	if opts.ExcludesFunc != nil {
+		sn.Excludes = opts.ExcludesFunc()
+	} else {
+		sn.Excludes = opts.Excludes
+	}
 	if opts.ParentSnapshot != nil {
 		sn.Parent = opts.ParentSnapshot.ID()
 	}

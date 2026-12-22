@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/restic/restic/internal/backend"
@@ -289,15 +288,24 @@ func RemoveStaleLocks(ctx context.Context, repo *Repository) (uint, error) {
 	return processed, err
 }
 
-// RemoveAllLocks removes all locks forcefully.
+// RemoveAllLocks removes all locks forcefully, one at a time. It stops
+// cleanly between removals when ctx ends, so a user cancel keeps every lock
+// it has not removed yet.
 func RemoveAllLocks(ctx context.Context, repo *Repository) (uint, error) {
-	var processed uint32
-	err := restic.ParallelList(ctx, repo, restic.LockFile, repo.Connections(), func(ctx context.Context, id restic.ID, _ int64) error {
-		err := (&internalRepository{repo}).RemoveUnpacked(ctx, restic.LockFile, id)
-		if err == nil {
-			atomic.AddUint32(&processed, 1)
+	var processed uint
+	err := forAllLocks(ctx, repo, nil, func(id restic.ID, _ *lockHandle, err error) error {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
 		}
-		return err
+		if err != nil {
+			// Invalid locks are exactly what unlock --remove-all is for.
+			debug.Log("remove invalid lock %v: %v", id, err)
+		}
+		if err := (&internalRepository{repo}).RemoveUnpacked(ctx, restic.LockFile, id); err != nil {
+			return err
+		}
+		processed++
+		return nil
 	})
-	return uint(processed), err
+	return processed, err
 }
