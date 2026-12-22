@@ -272,3 +272,26 @@ func TestDamagedLockFile(t *testing.T) {
 	}
 	unlock()
 }
+
+func TestFindLatestSnapshotForBackupSkipsDamagedFiles(t *testing.T) {
+	ctx := context.Background()
+	repo, be, dir := newFailingRepo(t)
+	tree := saveTestTree(t, repo, func(context.Context, restic.BlobSaver) ([]*data.Node, error) { return []*data.Node{}, nil })
+	good := saveTestSnapshot(t, repo, tree)
+	damaged := saveTestSnapshot(t, repo, tree)
+	truncateFile(t, filepath.Join(dir, "snapshots", damaged.String()))
+
+	find := func(host string) (*Snapshot, error) {
+		return FindLatestSnapshotForBackup(ctx, repo, []string{"/source"}, nil, host, time.Now())
+	}
+	if sn, err := find("test-host"); err != nil || sn == nil || *sn.ID() != good {
+		t.Fatalf("parent = %v, %v; want the readable snapshot", sn, err)
+	}
+	if sn, err := find("other-host"); err != nil || sn != nil {
+		t.Fatalf("parent of another host = %v, %v; want none", sn, err)
+	}
+	be.types[backend.SnapshotFile] = true
+	if _, err := find("test-host"); !errors.Is(err, errNoNetwork) {
+		t.Fatalf("error = %v, want the storage error", err)
+	}
+}

@@ -565,24 +565,35 @@ func FindLatestSnapshot(ctx context.Context, repo restic.Repository, paths []str
 	return sn, err
 }
 
+// FindLatestSnapshotForBackup finds the parent for a backup of paths, or nil.
+// A damaged snapshot file is passed over: the parent only saves reading files
+// again, and a backup must not fail because of an old snapshot.
 func FindLatestSnapshotForBackup(ctx context.Context, repo restic.Repository, paths []string, tags []string, hostname string, timeStampLimit time.Time) (*Snapshot, error) {
-	filter := &data.SnapshotFilter{
-		TimestampLimit: timeStampLimit,
-		Paths:          paths,
+	targets := make([]string, 0, len(paths))
+	for _, p := range paths {
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			return nil, err
+		}
+		targets = append(targets, abs)
 	}
-	if hostname != "" {
-		filter.Hosts = []string{hostname}
-	}
-	if len(tags) > 0 {
-		filter.Tags = data.TagLists{tags}
-	}
-
-	sn, _, err := filter.FindLatest(ctx, repo, repo, "latest")
-	if stderrors.Is(err, data.ErrNoSnapshotFound) {
-		return nil, nil
-	}
-
-	return sn, err
+	var latest *Snapshot
+	err := data.ForAllSnapshots(ctx, repo, repo, nil, func(id restic.ID, sn *data.Snapshot, err error) error {
+		switch {
+		case stderrors.Is(err, restic.ErrInvalidData):
+			return nil
+		case err != nil:
+			return fmt.Errorf("load snapshot %s: %w", id.Str(), err)
+		case !timeStampLimit.IsZero() && sn.Time.After(timeStampLimit),
+			latest != nil && sn.Time.Before(latest.Time),
+			hostname != "" && sn.Hostname != hostname,
+			!sn.HasTags(tags), !sn.HasPaths(targets):
+			return nil
+		}
+		latest = sn
+		return nil
+	})
+	return latest, err
 }
 
 // Tree/Node types and LoadTree for snapshot browsing.
