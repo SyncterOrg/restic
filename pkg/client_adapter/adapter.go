@@ -474,9 +474,10 @@ func SetHostname(hostname func() (string, error)) {
 	repository.Hostname = hostname
 }
 
-// IsInvalidLock reports that LockRepository failed because of a damaged lock
-// file. Only RemoveAllRepositoryLocks gets rid of it.
-func IsInvalidLock(err error) bool {
+// IsInvalidData reports that a repository file is damaged: its content does
+// not match its name. A damaged lock file makes LockRepository fail this way,
+// and only RemoveAllRepositoryLocks gets rid of it.
+func IsInvalidData(err error) bool {
 	return stderrors.Is(err, restic.ErrInvalidData)
 }
 

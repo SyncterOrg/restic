@@ -260,7 +260,7 @@ func TestDamagedLockFile(t *testing.T) {
 	if err := os.WriteFile(name, []byte("half"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := LockRepository(ctx, repo, false); !IsInvalidLock(err) {
+	if _, _, err := LockRepository(ctx, repo, false); !IsInvalidData(err) {
 		t.Fatalf("error = %v, want a damaged lock file", err)
 	}
 	if _, err := RemoveAllRepositoryLocks(ctx, repo); err != nil {
