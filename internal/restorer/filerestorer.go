@@ -135,6 +135,14 @@ func (r *fileRestorer) restoreFiles(ctx context.Context) error {
 		}
 
 		fileBlobs := file.blobs.(restic.IDs)
+		// A file with content the index does not know cannot be restored, the
+		// others can. Check it before any of its blobs is scheduled.
+		if err := r.forEachBlob(fileBlobs, func(restic.PackBlob, int, int64) {}); err != nil {
+			if errFile := r.sanitizeError(file, err); errFile != nil {
+				return errFile
+			}
+			continue
+		}
 		largeFile := len(fileBlobs) > largeFileBlobCount
 		var packsMap map[restic.ID][]fileBlobInfo
 		if largeFile {
@@ -302,7 +310,12 @@ func (r *fileRestorer) downloadPack(ctx context.Context, pack *packInfo) error {
 
 	// track already processed blobs for precise error reporting
 	processedBlobs := restic.NewBlobSet()
-	err := r.downloadBlobs(ctx, pack.id, blobs, processedBlobs)
+	err, abort := r.downloadBlobs(ctx, pack.id, blobs, processedBlobs)
+	if abort != nil {
+		// Error chose to stop. The blob it stopped at counts as processed, so
+		// reportError would find no affected file and lose the error.
+		return abort
+	}
 	return r.reportError(blobs, processedBlobs, err)
 }
 
@@ -340,15 +353,18 @@ func (r *fileRestorer) reportError(blobs blobToFileOffsetsMapping, processedBlob
 	return nil
 }
 
+// downloadBlobs returns the loader's error, and the error with which Error (or
+// the end of ctx) stopped the download, if it did.
 func (r *fileRestorer) downloadBlobs(ctx context.Context, packID restic.ID,
-	blobs blobToFileOffsetsMapping, processedBlobs restic.BlobSet) error {
+	blobs blobToFileOffsetsMapping, processedBlobs restic.BlobSet) (loadErr, abort error) {
 
 	blobList := make([]restic.BlobHandle, 0, len(blobs))
 	for _, entry := range blobs {
 		blobList = append(blobList, entry.blob)
 	}
-	return r.blobsLoader(ctx, packID, blobList,
-		func(h restic.BlobHandle, blobData []byte, err error) error {
+	loadErr = r.blobsLoader(ctx, packID, blobList,
+		func(h restic.BlobHandle, blobData []byte, err error) (cbErr error) {
+			defer func() { abort = cbErr }()
 			processedBlobs.Insert(h)
 			blob := blobs[h.ID]
 			if err != nil {
@@ -394,6 +410,7 @@ func (r *fileRestorer) downloadBlobs(ctx context.Context, packID restic.ID,
 			}
 			return nil
 		})
+	return loadErr, abort
 }
 
 func (r *fileRestorer) reportBlobProgress(file *fileInfo, blobSize uint64) {

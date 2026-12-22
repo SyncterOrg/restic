@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"sync/atomic"
 
 	"github.com/restic/restic/internal/data"
@@ -398,7 +399,20 @@ func (res *Restorer) RestoreTo(ctx context.Context, dst string) (uint64, error) 
 	filerestorer := newFileRestorer(dst, res.repo.LoadBlobsFromPack, res.repo.LookupBlob,
 		res.repo.Connections(), res.opts.Sparse, res.opts.Delete, res.repo.StartWarmup, res.opts.Progress,
 		res.repo.ChunkerFactory().ZeroChunk())
-	filerestorer.Error = res.Error
+	// Files whose content could not be written. They keep the time of the
+	// failed write: with the snapshot's time and size, a later restore with
+	// OverwriteIfChanged would take the bad content for the right one.
+	var failedMu sync.Mutex
+	failed := make(map[string]struct{})
+	filerestorer.Error = func(location string, err error) error {
+		if err := res.Error(location, err); err != nil {
+			return err
+		}
+		failedMu.Lock()
+		failed[location] = struct{}{}
+		failedMu.Unlock()
+		return nil
+	}
 	filerestorer.Info = res.Info
 
 	debug.Log("first pass for %q", dst)
@@ -474,6 +488,10 @@ func (res *Restorer) RestoreTo(ctx context.Context, dst string) (uint64, error) 
 		if err != nil {
 			return 0, err
 		}
+		for location := range failed {
+			delete(res.fileList, location)
+			restoredFileCount--
+		}
 	}
 
 	debug.Log("second pass for %q", dst)
@@ -490,6 +508,9 @@ func (res *Restorer) RestoreTo(ctx context.Context, dst string) (uint64, error) 
 			}
 
 			if idx.Has(node.Inode, node.DeviceID) && idx.Value(node.Inode, node.DeviceID) != location {
+				if _, bad := failed[idx.Value(node.Inode, node.DeviceID)]; bad {
+					return errors.Errorf("hard link to %q, which could not be restored", idx.Value(node.Inode, node.DeviceID))
+				}
 				_, err := res.withOverwriteCheck(ctx, node, target, location, true, nil, func(_ bool, _ *fileState) error {
 					return res.restoreHardlinkAt(node, filerestorer.targetPath(idx.Value(node.Inode, node.DeviceID)), target, location)
 				})
