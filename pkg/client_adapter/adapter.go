@@ -283,6 +283,9 @@ type RepairedSnapshot struct {
 	NewID    string `json:"new_id,omitempty"`
 	Changed  bool   `json:"changed"`
 	Removed  bool   `json:"removed"`
+	// Unreadable marks a snapshot whose own file is damaged: nothing of it can
+	// be repaired, it can only be removed.
+	Unreadable bool `json:"unreadable,omitempty"`
 }
 
 // dryRunBlobSaver computes blob IDs without storing anything, so a dry-run
@@ -308,10 +311,15 @@ func (s dryRunBlobSaver) SaveBlobAsync(ctx context.Context, t restic.BlobType, b
 // RepairSnapshots removes references to missing blobs and unreadable subtrees.
 // With dryRun it reports what would change without writing to the repository.
 // It deletes the damaged originals only when forget is true and dryRun is false.
+//
+// Only data that is proven damaged or missing is dropped. Any other failure
+// (network, permissions, cancel) stops the repair, and the results so far are
+// returned with the error.
 func RepairSnapshots(ctx context.Context, repo *Repository, ids []ID, dryRun, forget bool) ([]RepairedSnapshot, error) {
 	if err := repo.LoadIndex(ctx, nil); err != nil {
 		return nil, err
 	}
+	damage := damageCheck{repo: repo}
 	rewriter := NewTreeRewriter(RewriteOpts{
 		RewriteNode: func(node *Node, nodePath string) *Node {
 			if node.Type == NodeTypeIrregular || node.Type == NodeTypeInvalid {
@@ -333,7 +341,10 @@ func RepairSnapshots(ctx context.Context, repo *Repository, ids []ID, dryRun, fo
 			node.Size = newSize
 			return node
 		},
-		RewriteFailedTree: func(_ restic.ID, nodePath string, _ error) (data.TreeNodeIterator, error) {
+		RewriteFailedTree: func(treeID restic.ID, nodePath string, loadErr error) (data.TreeNodeIterator, error) {
+			if err := damage.confirmTree(ctx, treeID, loadErr); err != nil {
+				return nil, fmt.Errorf("read folder %s: %w", nodePath, err)
+			}
 			if nodePath == "/" {
 				return nil, nil
 			}
@@ -346,19 +357,23 @@ func RepairSnapshots(ctx context.Context, repo *Repository, ids []ID, dryRun, fo
 	for _, id := range ids {
 		sn, err := LoadSnapshot(ctx, repo, id)
 		if err != nil {
+			if !stderrors.Is(err, restic.ErrInvalidData) {
+				return results, err
+			}
+			result := RepairedSnapshot{SourceID: id.String(), Unreadable: true}
 			if forget && !dryRun {
 				if removeErr := RemoveSnapshot(ctx, repo, id); removeErr != nil {
-					return nil, removeErr
+					return results, removeErr
 				}
-				results = append(results, RepairedSnapshot{SourceID: id.String(), Changed: true, Removed: true})
-				continue
+				result.Changed, result.Removed = true, true
 			}
-			return nil, err
+			results = append(results, result)
+			continue
 		}
 		if sn.Tree == nil {
 			if forget && !dryRun {
 				if removeErr := RemoveSnapshot(ctx, repo, id); removeErr != nil {
-					return nil, removeErr
+					return results, removeErr
 				}
 				results = append(results, RepairedSnapshot{SourceID: id.String(), Changed: true, Removed: true})
 				continue
@@ -378,12 +393,12 @@ func RepairSnapshots(ctx context.Context, repo *Repository, ids []ID, dryRun, fo
 			})
 		}
 		if err != nil {
-			return nil, err
+			return results, err
 		}
 		if newTree.IsNull() {
 			if forget && !dryRun {
 				if removeErr := RemoveSnapshot(ctx, repo, id); removeErr != nil {
-					return nil, removeErr
+					return results, removeErr
 				}
 			}
 			results = append(results, RepairedSnapshot{SourceID: id.String(), Changed: true, Removed: forget && !dryRun})
@@ -400,12 +415,12 @@ func RepairSnapshots(ctx context.Context, repo *Repository, ids []ID, dryRun, fo
 			sn.Tree = &newTree
 			newID, saveErr := SaveSnapshot(ctx, repo, sn)
 			if saveErr != nil {
-				return nil, saveErr
+				return results, saveErr
 			}
 			result.NewID = newID.String()
 			if forget {
 				if removeErr := RemoveSnapshot(ctx, repo, id); removeErr != nil {
-					return nil, removeErr
+					return results, removeErr
 				}
 				result.Removed = true
 			}
@@ -450,6 +465,13 @@ var RepositoryLockRetry = 30 * time.Second
 // cannot be refreshed. Call unlock when done.
 func LockRepository(ctx context.Context, repo *Repository, exclusive bool) (unlock func(), lockedCtx context.Context, err error) {
 	return repository.LockRepo(ctx, repo, exclusive, RepositoryLockRetry, func(string) {}, func(string, ...any) {})
+}
+
+// SetHostname replaces the source of the host name written into locks and
+// keys, and compared when a lock may be stale. Devices whose system name is
+// not their own (phones all say "localhost") need it to tell their locks apart.
+func SetHostname(hostname func() (string, error)) {
+	repository.Hostname = hostname
 }
 
 func IsAlreadyLocked(err error) bool {
@@ -1392,7 +1414,9 @@ func RewriteSnapshot(ctx context.Context, repo *Repository, sn *Snapshot, exclud
 		return node
 	}
 
-	rewriter, querySize := NewSnapshotSizeRewriter(rewriteNode, func(_ string) bool { return false })
+	// Folders that are or become empty stay, as with `restic rewrite --exclude`.
+	// Only a snapshot with nothing left is refused below.
+	rewriter, querySize := NewSnapshotSizeRewriter(rewriteNode, func(nodePath string) bool { return nodePath != "/" })
 
 	var newTreeID ID
 	err := repo.WithBlobUploader(ctx, func(ctx context.Context, uploader restic.BlobSaverWithAsync) error {
@@ -1416,12 +1440,19 @@ func RewriteSnapshot(ctx context.Context, repo *Repository, sn *Snapshot, exclud
 		newSn.Original = &original
 	}
 
+	size := querySize()
+	summary := data.SnapshotSummary{}
+	if sn.Summary != nil {
+		summary = *sn.Summary
+	}
+	summary.TotalFilesProcessed = size.FileCount
+	summary.TotalBytesProcessed = size.FileSize
+	newSn.Summary = &summary
+
 	newID, err := SaveSnapshot(ctx, repo, &newSn)
 	if err != nil {
 		return ID{}, nil, err
 	}
-
-	size := querySize()
 	return newID, &size, nil
 }
 
