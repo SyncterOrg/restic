@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"os/user"
 	"sync"
 	"time"
@@ -234,7 +233,7 @@ func AddKey(ctx context.Context, s *Repository, password, username, hostname str
 	}
 
 	if newkey.Hostname == "" {
-		newkey.Hostname, _ = os.Hostname()
+		newkey.Hostname, _ = Hostname()
 	}
 
 	if newkey.Username == "" {

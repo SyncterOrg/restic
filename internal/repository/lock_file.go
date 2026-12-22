@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/user"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -109,7 +110,7 @@ func newLock(ctx context.Context, repo restic.Unpacked[restic.FileType], exclusi
 		repo: repo,
 	}
 
-	hn, err := os.Hostname()
+	hn, err := Hostname()
 	if err == nil {
 		lock.Hostname = hn
 	}
@@ -241,6 +242,10 @@ func (l *lockHandle) unlock(ctx context.Context) error {
 	return l.repo.RemoveUnpacked(ctx, restic.LockFile, *l.lockID)
 }
 
+// Hostname names this device in lock files. An application on a system without
+// a host name of its own (phones) sets one that is unique to the device.
+var Hostname = os.Hostname
+
 var staleLockTimeout = 30 * time.Minute
 
 // stale returns true if the lock is stale. A lock is stale if the timestamp is
@@ -253,7 +258,7 @@ func (l *lockHandle) stale() bool {
 		return true
 	}
 
-	hn, err := os.Hostname()
+	hn, err := Hostname()
 	if err != nil {
 		debug.Log("unable to find current hostname: %v", err)
 		// since we cannot find the current hostname, assume that the lock is
@@ -263,6 +268,11 @@ func (l *lockHandle) stale() bool {
 
 	if hn != l.Hostname {
 		// lock was created on a different host, assume the lock is not stale.
+		return false
+	}
+	if hn == "" || strings.HasPrefix(hn, "localhost") {
+		// Many devices share this name (every Android phone does), so the
+		// process ID may belong to another device.
 		return false
 	}
 

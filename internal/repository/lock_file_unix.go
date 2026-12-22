@@ -3,6 +3,7 @@
 package repository
 
 import (
+	"errors"
 	"os"
 	"os/signal"
 	"sync"
@@ -11,7 +12,8 @@ import (
 	"github.com/restic/restic/internal/debug"
 )
 
-// listen for incoming SIGHUP and ignore
+// listen for incoming SIGHUP and ignore: restic checks with it whether the
+// process of a lock still runs
 var ignoreSIGHUP sync.Once
 
 func init() {
@@ -26,9 +28,11 @@ func init() {
 	})
 }
 
-// checkProcess will check if the process retaining the lock
-// exists and responds to SIGHUP signal.
-// Returns true if the process exists and responds.
+// processExists reports whether the process retaining the lock may still run.
+// Only a clear "no such process" counts as gone: a process of another user, or
+// one outside this process's sandbox, answers with a permission error. Signal 0
+// only asks; the process ID may meanwhile belong to a program that a real
+// signal would stop.
 func (l *lockHandle) processExists() bool {
 	proc, err := os.FindProcess(l.PID)
 	if err != nil {
@@ -39,11 +43,7 @@ func (l *lockHandle) processExists() bool {
 		_ = proc.Release()
 	}()
 
-	debug.Log("sending SIGHUP to process %d\n", l.PID)
-	err = proc.Signal(syscall.SIGHUP)
-	if err != nil {
-		debug.Log("signal error: %v, lock is probably stale\n", err)
-		return false
-	}
-	return true
+	err = proc.Signal(syscall.Signal(0))
+	debug.Log("signal 0 to process %d: %v\n", l.PID, err)
+	return !errors.Is(err, os.ErrProcessDone) && !errors.Is(err, syscall.ESRCH)
 }

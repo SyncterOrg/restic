@@ -449,3 +449,27 @@ func TestRemoveAllLocksStopsBetweenRemovals(t *testing.T) {
 		t.Fatalf("locks remaining after cancel = %d, want 1", remaining)
 	}
 }
+
+func TestLockStaleSharedHostname(t *testing.T) {
+	old := Hostname
+	defer func() { Hostname = old }()
+	deadPID := os.Getpid() + 500000
+
+	for _, name := range []string{"localhost", "localhost.localdomain", ""} {
+		Hostname = func() (string, error) { return name, nil }
+		fresh := lockHandle{Lock: Lock{Time: time.Now(), PID: deadPID, Hostname: name}}
+		if fresh.stale() {
+			t.Errorf("a fresh lock of host %q counts as stale: another device may hold it", name)
+		}
+		fresh.Time = time.Now().Add(-time.Hour)
+		if !fresh.stale() {
+			t.Errorf("an hour old lock of host %q does not count as stale", name)
+		}
+	}
+
+	Hostname = func() (string, error) { return "Pixel 8-1f3a", nil }
+	own := lockHandle{Lock: Lock{Time: time.Now(), PID: deadPID, Hostname: "Pixel 8-1f3a"}}
+	if !own.stale() {
+		t.Error("the lock of a dead process of this device does not count as stale")
+	}
+}
