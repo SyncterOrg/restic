@@ -7,7 +7,9 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -19,6 +21,8 @@ import (
 
 	"golang.org/x/sync/errgroup"
 )
+
+var errNameNotAllowed = errors.New("Windows does not allow a colon in a name")
 
 // Restorer is used to restore a snapshot to a directory.
 type Restorer struct {
@@ -251,6 +255,17 @@ func (res *Restorer) traverseTreeInner(ctx context.Context, target, location str
 
 		selectedForRestore, childMayBeSelected := res.SelectFilter(nodeLocation, node.Type == data.NodeTypeDir)
 		debug.Log("SelectFilter returned %v %v for %q", selectedForRestore, childMayBeSelected, nodeLocation)
+
+		// On Windows "a:b" names the stream b of the file a. The content would
+		// go there without an error, and nobody would find it.
+		if runtime.GOOS == "windows" && strings.Contains(nodeName, ":") {
+			if selectedForRestore || childMayBeSelected {
+				if err := res.sanitizeError(nodeLocation, errNameNotAllowed); err != nil {
+					return nil, hasRestored, err
+				}
+			}
+			continue
+		}
 
 		if selectedForRestore {
 			hasRestored = true
