@@ -105,6 +105,9 @@ jobs:
         run: |
           $ProgressPreference = 'SilentlyContinue'
 
+          # the runner image has no unzip
+          function unzip($file) { Expand-Archive -Path $file -DestinationPath . -Force }
+
           echo "build Go tools"
           go install github.com/restic/rest-server/cmd/rest-server@master
 
