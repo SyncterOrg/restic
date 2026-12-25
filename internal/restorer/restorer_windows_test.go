@@ -578,3 +578,37 @@ func TestRestoreDeleteCaseInsensitive(t *testing.T) {
 	_, err = os.Stat(filepath.Join(tempdir, "anotherfile"))
 	rtest.OK(t, err)
 }
+
+func TestRestoreReportsNamesWithAColon(t *testing.T) {
+	repo := repository.TestRepository(t)
+	tempdir := rtest.TempDir(t)
+	sn, _ := saveSnapshot(t, repo, Snapshot{
+		Nodes: map[string]Node{
+			"Notes 10":        File{Data: "a file with the first part of the name"},
+			"Notes 10:30.txt": File{Data: "from a Mac"},
+			"day 1:2":         Dir{Nodes: map[string]Node{"inside": File{Data: "inside"}}},
+			"other":           File{Data: "other"},
+		},
+	}, noopGetGenericAttributes)
+
+	res := NewRestorer(repo, sn, Options{})
+	reported := map[string]error{}
+	res.Error = func(location string, err error) error {
+		reported[filepath.ToSlash(location)] = err
+		return nil
+	}
+	count, err := res.RestoreTo(context.Background(), tempdir)
+	rtest.OK(t, err)
+	rtest.Equals(t, uint64(2), count)
+	rtest.Equals(t, map[string]error{"/Notes 10:30.txt": errNameNotAllowed, "/day 1:2": errNameNotAllowed}, reported)
+
+	entries, err := os.ReadDir(tempdir)
+	rtest.OK(t, err)
+	names := []string{}
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	rtest.Equals(t, []string{"Notes 10", "other"}, names)
+	_, err = os.Stat(filepath.Join(tempdir, "Notes 10:30.txt"))
+	rtest.Assert(t, os.IsNotExist(err), "the content went into a hidden stream: %v", err)
+}

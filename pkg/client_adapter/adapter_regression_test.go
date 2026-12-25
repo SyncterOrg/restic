@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -65,10 +66,15 @@ func fileNode(ctx context.Context, up restic.BlobSaver, name string, contents ..
 
 func saveTestSnapshot(t *testing.T, repo *Repository, tree ID) ID {
 	t.Helper()
+	// The full path, as a backup stores it: with a drive letter on Windows.
+	source, err := filepath.Abs("/source")
+	if err != nil {
+		t.Fatal(err)
+	}
 	id, err := SaveSnapshot(context.Background(), repo, &data.Snapshot{
 		Time:     time.Now(),
 		Tree:     &tree,
-		Paths:    []string{"/source"},
+		Paths:    []string{source},
 		Hostname: "test-host",
 	})
 	if err != nil {

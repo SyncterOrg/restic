@@ -19,6 +19,8 @@ env:
 jobs:
   test:
     strategy:
+      # a failure on one system must not hide the results of the others
+      fail-fast: false
       matrix:
         # list of jobs to run:
         include:
@@ -104,6 +106,9 @@ jobs:
         shell: powershell
         run: |
           $ProgressPreference = 'SilentlyContinue'
+
+          # the runner image has no unzip
+          function unzip($file) { Expand-Archive -Path $file -DestinationPath . -Force }
 
           echo "build Go tools"
           go install github.com/restic/rest-server/cmd/rest-server@master
