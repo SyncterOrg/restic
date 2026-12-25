@@ -19,6 +19,8 @@ env:
 jobs:
   test:
     strategy:
+      # a failure on one system must not hide the results of the others
+      fail-fast: false
       matrix:
         # list of jobs to run:
         include:
